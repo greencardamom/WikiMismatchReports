@@ -33,7 +33,16 @@ BEGIN { # Bot cfg
                summary   = Report updated (by [[User:GreenC bot/Job 15|gambot]]) \
                userid    = User:GreenC \
                version   = 1.0 \
-               copyright = 2025"
+               copyright = 2025 \
+               gacat     = Category:Lists of good articles \
+               gaprefix  = Wikipedia:Good articles/ \
+               gaheader  = Wikipedia:Good articles/GA topic header \
+               gamin     = 10 \
+               gamax     = 25"
+
+  # GA topic subpages are read from G["gacat"]. A member counts only if its title is
+  # G["gaprefix"]<Topic> (one level, not an /all* index page) and it transcludes
+  # G["gaheader"]. Fewer than G["gamin"] or more than G["gamax"] aborts the run.
 
   asplit(G, _defaults, "[ ]*[=][ ]*", "[ ]{9,}")
   BotName = "gambot"
@@ -48,6 +57,7 @@ BEGIN { # Bot cfg
   G["data"] = G["home"] "data/"
   G["meta"] = G["home"] "meta/"
   G["logfile"] = G["meta"] "loggambot"
+  G["subpagesfile"] = G["data"] "gasubpages"
 
 }
 
@@ -283,49 +293,102 @@ function getredirects( pos,i,a) {
 }
 
 #
-# Get articles in Wikipedia:Good_articles/all
+# Abort the run: log the reason, email it, and exit
 #
-function getlistgaa(   fp,k,i,a,b,d,spot,dest,result,command) {
+function gaabort(msg) {
 
-# Wikipedia:Good_articles/all
-## <!-- Do not remove this line, LivingBot relies on it to distinguish the above from the below. Thanks. -->
-## {{Wikipedia:Good articles/Agriculture, food and drink}}
-## etc..
-### [[Agriculture]]&nbsp;–
-### etc..
+  sendlog(G["logfile"], curtime() " ---- " msg " Program Aborted.")
+  email(Exe["from_email"], Exe["to_email"], "NOTIFY: " BotName " - " msg " Program aborted. See " G["logfile"], "")
+  exit
 
-  fp = wikiget(Exe["wikiget"] " -w " shquote("Wikipedia:Good_articles/all") )
-  if(empty(fp)) 
-    return ""
+}
+
+#
+# Return the GA topic subpages (Wikipedia:Good articles/<Topic>) as a \n sep list,
+# read from G["gacat"] and filtered to G["gaprefix"]<Topic> pages that transclude
+# G["gaheader"]. One API call. Aborts the run if the call fails or the count is
+# outside G["gamin"]..G["gamax"]. Logs titles added or dropped since the last run.
+#
+#   (Before Nov 2026 the list came from the Contents section of Wikipedia:Good_articles/all,
+#    which stopped scaling once the index needed a third page.)
+#
+function getgasubpages(   url,jsonin,jsona,n,i,j,title,topic,hdr,out,count,prev,a,seen) {
+
+  url = "https://en.wikipedia.org/w/api.php?action=query&generator=categorymembers" \
+        "&gcmtitle=" urlencodeawk(G["gacat"]) "&gcmlimit=500" \
+        "&prop=templates&tltemplates=" urlencodeawk(G["gaheader"]) "&tllimit=max" \
+        "&format=json&formatversion=2"
+
+  jsonin = http2var(url)
+  if (query_json(jsonin, jsona) < 0 || jsona["query","pages",0] < 1)
+    gaabort("No response or bad JSON reading " G["gacat"] ".")
+
+  # A continuation means the result was split and the template check may be incomplete
+  if (("continue","gcmcontinue") in jsona || ("continue","tlcontinue") in jsona)
+    gaabort("API result for " G["gacat"] " was continued (too many members?).")
+
+  n = jsona["query","pages",0]
+  for (i = 1; i <= n; i++) {
+
+    title = jsona["query","pages",i,"title"]
+
+    # Title must be exactly <gaprefix><Topic>: one level, not an /all* index page
+    if (index(title, G["gaprefix"]) != 1)
+      continue
+    topic = substr(title, length(G["gaprefix"]) + 1)
+    if (topic == "" || topic ~ /[/]/ || topic ~ /^all[0-9]*$/)
+      continue
+
+    # Must transclude the GA topic header
+    hdr = 0
+    for (j = 1; j <= jsona["query","pages",i,"templates",0]; j++) {
+      if (jsona["query","pages",i,"templates",j,"title"] == G["gaheader"])
+        hdr = 1
+    }
+    if (!hdr) {
+      sendlog(G["logfile"], curtime() " ---- Skipped " title " (in " G["gacat"] " but no " G["gaheader"] ")")
+      continue
+    }
+
+    out = (out == "") ? title : out "\n" title
+    count++
+
+  }
+
+  if (count < G["gamin"] || count > G["gamax"])
+    gaabort("Found " (count + 0) " GA subpages in " G["gacat"] " (expected " G["gamin"] "-" G["gamax"] "). Has " G["gaheader"] " been renamed?")
+
+  # Log any change in the set of subpages since the last run
+  out = sorta(out)
+  if (checkexists(G["subpagesfile"])) {
+    prev = readfile(G["subpagesfile"])
+    for (i = 1; i <= splitn(prev "\n", a, i); i++)
+      seen[a[i]] = 1
+    for (i = 1; i <= splitn(out "\n", a, i); i++) {
+      if (!(a[i] in seen))
+        sendlog(G["logfile"], curtime() " ---- New GA subpage: " a[i])
+      delete seen[a[i]]
+    }
+    for (title in seen)
+      sendlog(G["logfile"], curtime() " ---- GA subpage gone: " title)
+  }
+  print out > G["subpagesfile"]
+  close(G["subpagesfile"])
+
+  return out
+
+}
+
+#
+# Get articles linked from the GA topic subpages (see getgasubpages())
+#
+function getlistgaa(   fp,k,i,a,result,command) {
 
   k = 1
-  for(i = 1; i <= splitn(fp "\n", a, i); i++) {
-    if(spot == 0 && a[i] ~ /==[ ]*Contents?[ ]*==/)
-      spot = 1
-    if(spot) {
-      if(a[i] ~ "[*][ ]*[[]{2}") {
-        if(match(a[i], /[[]{2}[^]]*[^]]/, d) > 0) {
+  fp = getgasubpages()
+  for (i = 1; i <= splitn(fp "\n", a, i); i++)
+    result[k++] = a[i]
 
-          split(d[0], b, "[|]")
-          if(b[1] ~ /#/) {
-            sub(/^.*#/, "", b[1])
-            b[1] = "Wikipedia:Good articles/" b[1]
-          }
-          result[k++] = strip(b[1])
-
-        }
-      }
-    }
-    if(a[i] ~ /[{]{2}endplainlist[}]{2}/)
-      spot = 0
-
-  }
-
-  if(!length(result)) {
-    sendlog(G["logfile"], curtime() " ---- Empty result[] for Wikipedia:Good_articles/all. Breakpoint B")
-    return ""
-  }
- 
   fp = ""
   for(k in result) {
     command = Exe["wikiget"] " -F " shquote(result[k]) " | " Exe["grep"] " -vE \"Wikipedia[:]|Wikipedia talk[:]|Category[:]|Category talk[:]\"" 
