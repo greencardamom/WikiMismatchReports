@@ -67,10 +67,9 @@ BEGIN { # Bot run
 # https://github.com/greencardamom/HealthcheckWatch
 # acre:[/home/greenc/toolforge/healthcheckwatch]
 #
-function healthcheckwatch(  command) {
+function healthcheckwatch() {
 
-  command = "/usr/bin/curl -s -X POST " shquote("https://healthcheckwatch.wbcqanjidyjcjbe.workers.dev/ping/acre-flmbot") " -H " shquote("Authorization: Bearer Xn*izT%(^pI8J/q+Mn*ipT%(^pI9J/q") " -H " shquote("Content-Type: application/json") " -d " shquote("{ \"timeout\": 246, \"subject\": \"NOTIFY (HCW): flmbot.awk\", \"body\": \"acre: /home/greenc/toolforge/flmbot/flmbot.awk (no response)\" }")
-  system(command)
+  hcw_ping("acre-flmbot", 246, "NOTIFY (HCW): flmbot.awk", "acre: /home/greenc/toolforge/flmbot/flmbot.awk (no response)")
   exit
 
 }
